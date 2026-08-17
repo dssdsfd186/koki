@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>運転席パネル（親機 - 入力側）</title>
+    <!-- 2台のデバイス間で直接通信するためのPeerJSライブラリ -->
+    <script src="https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js"></script>
+    <style>
+        * { box-sizing: border-box; user-select: none; }
+        body {
+            font-family: 'Hiragino Kaku Gothic ProN', 'メイリオ', sans-serif;
+            background-color: #1e2228; color: #fff;
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+            min-height: 100vh; margin: 0; padding: 20px;
+        }
+
+        .panel-header { font-size: 1.1rem; font-weight: bold; color: #ccc; display: flex; align-items: center; gap: 8px; margin-bottom: 15px; }
+        .panel-header::before { content: ''; display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: #3498db; }
+
+        .id-config-box {
+            background: #14171a; border: 2px solid #3498db; padding: 15px 20px;
+            border-radius: 12px; margin-bottom: 20px; display: flex; flex-direction: column; align-items: center; gap: 10px; width: 320px;
+        }
+        .id-config-box label { color: #aaa; font-size: 0.85rem; font-weight: bold; }
+        .id-input-group { display: flex; gap: 8px; width: 100%; justify-content: center; }
+        .id-config-box input {
+            width: 120px; background: #20242a; border: 1px solid #3498db; color: #3498db;
+            font-size: 1.2rem; font-weight: bold; text-align: center; border-radius: 6px; padding: 6px; outline: none;
+        }
+        .set-btn { background: #3498db; color: #fff; border: none; padding: 6px 16px; border-radius: 6px; font-weight: bold; cursor: pointer; }
+        .set-btn:active { opacity: 0.8; }
+
+        .connection-status { font-size: 0.8rem; color: #888; font-weight: bold; }
+        .connection-status.online { color: #2ecc71; }
+
+        .panel-wrapper {
+            background: linear-gradient(145deg, #2e343d 0%, #20242a 100%);
+            border-radius: 20px; padding: 28px; box-shadow: 0 15px 40px rgba(0,0,0,0.6);
+            border: 1px solid #3d4552; display: flex; flex-direction: column; gap: 20px; width: 320px;
+        }
+
+        .indicator-box { background: #15181d; border: 2px solid #333a46; border-radius: 12px; padding: 16px 20px; display: flex; align-items: center; justify-content: space-between; }
+        .indicator-label { font-size: 0.9rem; color: #aaa; font-weight: bold; }
+        .indicator-lamp { width: 32px; height: 32px; border-radius: 50%; background: radial-gradient(circle, #333 0%, #1a1a1a 100%); border: 2px solid #0d0d0d; transition: all 0.2s ease; }
+        .indicator-lamp.active { background: radial-gradient(circle, #ff6666 0%, #ff0000 70%, #990000 100%); box-shadow: 0 0 15px #ff2a2a, 0 0 30px #ff2a2a; }
+
+        .reset-button { width: 100%; height: 56px; background: linear-gradient(180deg, #4d5462 0%, #313642 100%); border: 1px solid #1a1c23; border-radius: 10px; color: #fff; font-size: 1rem; font-weight: bold; cursor: pointer; box-shadow: 0 4px 0 #181a20; }
+        .reset-button:active { transform: translateY(3px); box-shadow: 0 1px 0 #181a20; }
+
+        .status-display { text-align: center; font-size: 0.9rem; color: #777; }
+        .status-display.active { color: #ff5252; font-weight: bold; }
+    </style>
+</head>
+<body>
+
+    <div class="panel-header">🚍 運転席操作パネル（親機）</div>
+
+    <div class="id-config-box">
+        <label>⚙️ ペアリング番号の設定（半角英数字）</label>
+        <div class="id-input-group">
+            <input type="text" id="pairingIdInput" value="bus1001" maxlength="10">
+            <button class="set-btn" id="startHostBtn">接続待機</button>
+        </div>
+        <div class="connection-status" id="connStatus">未接続（番号を入力して接続待機を押してください）</div>
+    </div>
+
+    <div class="panel-wrapper">
+        <div class="indicator-box">
+            <span class="indicator-label">信号受信ランプ</span>
+            <div class="indicator-lamp" id="parentLamp"></div>
+        </div>
+
+        <button class="reset-button" id="resetButton">RESET (発車/ドア開)</button>
+        <div class="status-display" id="parentStatus">待機中</div>
+    </div>
+
+    <script>
+        let peer = null;
+        let connections = [];
+        let isRequested = false;
+
+        const parentLamp = document.getElementById('parentLamp');
+        const parentStatus = document.getElementById('parentStatus');
+        const resetButton = document.getElementById('resetButton');
+        const pairingIdInput = document.getElementById('pairingIdInput');
+        const startHostBtn = document.getElementById('startHostBtn');
+        const connStatus = document.getElementById('connStatus');
+
+        function initPeer() {
+            const pairingId = pairingIdInput.value.trim();
+            if(!pairingId) return alert("ペアリング番号を入力してください");
+
+            if (peer) peer.destroy();
+
+            // IDの頭に「bus_app_」を付与して重複を回避
+            const fullPeerId = 'bus_app_' + pairingId;
+            peer = new Peer(fullPeerId);
+
+            connStatus.textContent = "サーバーに接続中...";
+            connStatus.className = "connection-status";
+
+            peer.on('open', (id) => {
+                connStatus.textContent = "🟢 子機の接続を待機中...";
+                connStatus.classList.add('online');
+            });
+
+            peer.on('connection', (conn) => {
+                connections.push(conn);
+                connStatus.textContent = "🟢 子機が接続されました！";
+
+                conn.on('data', (data) => {
+                    if (data.type === 'BUS_STOP_REQUEST') {
+                        isRequested = true;
+                        parentLamp.classList.add('active');
+                        parentStatus.textContent = '⚠️ 降車リクエスト受信中';
+                        parentStatus.classList.add('active');
+                    }
+                });
+
+                conn.on('close', () => {
+                    connections = connections.filter(c => c !== conn);
+                    if(connections.length === 0) {
+                        connStatus.textContent = "🟡 子機が切断されました（接続待機中）";
+                    }
+                });
+            });
+
+            peer.on('error', (err) => {
+                if(err.type === 'unavailable-id') {
+                    alert("このペアリング番号は既に使用されています。別の番号を試してください。");
+                } else {
+                    alert("通信エラーが発生しました: " + err.type);
+                }
+                connStatus.textContent = "🔴 接続エラー";
+                connStatus.className = "connection-status";
+            });
+        }
+
+        startHostBtn.addEventListener('click', initPeer);
+
+        resetButton.addEventListener('click', () => {
+            if (!isRequested) return;
+
+            isRequested = false;
+            parentLamp.classList.remove('active');
+            parentStatus.textContent = '待機中';
+            parentStatus.classList.remove('active');
+
+            // 全接続中の子機へリセットメッセージを送信
+            connections.forEach(conn => {
+                if (conn.open) {
+                    conn.send({ type: 'RESET_REQUEST' });
+                }
+            });
+        });
+    </script>
+</body>
+</html>
